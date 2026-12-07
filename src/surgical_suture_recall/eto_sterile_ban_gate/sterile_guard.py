@@ -10,6 +10,10 @@ from surgical_suture_recall.core import (
     parse_utc_timestamp,
 )
 from surgical_suture_recall.eto_sterile_ban_gate.contracts import (
+    BASIS_SCOPE_DEPT_SCOPED,
+    BASIS_SCOPE_HOSPITAL_WIDE,
+    BASIS_SCOPE_INTRINSIC,
+    BanBasisDetail,
     BanDecision,
     GateEvaluationBatch,
     RuleConflictTrace,
@@ -178,42 +182,60 @@ class EtOSterileGuard:
         )
 
         # Collect both intrinsic sterilization hazards and matching policy rules as uniform candidates.
-        candidates: list[tuple[int, str, str, str]] = []
-        if record.bi_status != "NEGATIVE":
-            candidates.append(
+        pending: list[tuple[int, BanBasisDetail]] = []
+
+        def _queue(
+            priority: int,
+            rule_id: str,
+            code: str,
+            detail: str,
+            scope: str,
+            department: str | None = None,
+        ) -> None:
+            pending.append(
                 (
-                    INTRINSIC_RULE_PRIORITIES[ReasonCode.BI_FAILURE_RECALL.value],
-                    f"INTRINSIC-BI-{record.lot_no}",
-                    ReasonCode.BI_FAILURE_RECALL.value,
-                    f"生物指示剂状态异常({record.bi_status})，批号 {record.lot_no} 强制召回",
+                    priority,
+                    BanBasisDetail(
+                        basis_code=code,
+                        source_rule_id=rule_id,
+                        scope=scope,
+                        detail=detail,
+                        department=department,
+                    ),
                 )
+            )
+
+        if record.bi_status != "NEGATIVE":
+            _queue(
+                INTRINSIC_RULE_PRIORITIES[ReasonCode.BI_FAILURE_RECALL.value],
+                f"INTRINSIC-BI-{record.lot_no}",
+                ReasonCode.BI_FAILURE_RECALL.value,
+                f"生物指示剂状态异常({record.bi_status})，批号 {record.lot_no} 强制召回",
+                BASIS_SCOPE_INTRINSIC,
             )
         if record.eto_residual_ppm > policy.max_eto_residual_ppm:
-            candidates.append(
-                (
-                    INTRINSIC_RULE_PRIORITIES[ReasonCode.ETO_RESIDUAL_OVERLIMIT.value],
-                    f"INTRINSIC-ETO-{record.lot_no}",
-                    ReasonCode.ETO_RESIDUAL_OVERLIMIT.value,
-                    f"EtO残留 {record.eto_residual_ppm}ppm 超过策略上限 {policy.max_eto_residual_ppm}ppm",
-                )
+            _queue(
+                INTRINSIC_RULE_PRIORITIES[ReasonCode.ETO_RESIDUAL_OVERLIMIT.value],
+                f"INTRINSIC-ETO-{record.lot_no}",
+                ReasonCode.ETO_RESIDUAL_OVERLIMIT.value,
+                f"EtO残留 {record.eto_residual_ppm}ppm 超过策略上限 {policy.max_eto_residual_ppm}ppm",
+                BASIS_SCOPE_INTRINSIC,
             )
         if not lot_window.in_window:
-            candidates.append(
-                (
-                    INTRINSIC_RULE_PRIORITIES[lot_window.boundary_reason],
-                    f"INTRINSIC-EXPIRY-{record.lot_no}",
-                    lot_window.boundary_reason,
-                    f"批号效期半开区间 [{lot_window.sterile_at}, {lot_window.effective_expires_at}) 外",
-                )
+            _queue(
+                INTRINSIC_RULE_PRIORITIES[lot_window.boundary_reason],
+                f"INTRINSIC-EXPIRY-{record.lot_no}",
+                lot_window.boundary_reason,
+                f"批号效期半开区间 [{lot_window.sterile_at}, {lot_window.effective_expires_at}) 外",
+                BASIS_SCOPE_INTRINSIC,
             )
         if record.package_integrity != "INTACT":
-            candidates.append(
-                (
-                    INTRINSIC_RULE_PRIORITIES[ReasonCode.PACKAGING_BREACH_HOLD.value],
-                    f"INTRINSIC-PKG-{record.lot_no}",
-                    ReasonCode.PACKAGING_BREACH_HOLD.value,
-                    f"无菌包装完整性异常({record.package_integrity})",
-                )
+            _queue(
+                INTRINSIC_RULE_PRIORITIES[ReasonCode.PACKAGING_BREACH_HOLD.value],
+                f"INTRINSIC-PKG-{record.lot_no}",
+                ReasonCode.PACKAGING_BREACH_HOLD.value,
+                f"无菌包装完整性异常({record.package_integrity})",
+                BASIS_SCOPE_INTRINSIC,
             )
 
         matched_rules = [
@@ -224,9 +246,16 @@ class EtOSterileGuard:
         overlap_warnings = find_overlapping_active_rules(matched_rules)
         for rule in matched_rules:
             if rule.action == "BAN":
-                candidates.append((rule.priority, rule.rule_id, rule.rule_type, rule.reason))
+                _queue(
+                    rule.priority,
+                    rule.rule_id,
+                    rule.rule_type,
+                    rule.reason,
+                    BASIS_SCOPE_DEPT_SCOPED if rule.department else BASIS_SCOPE_HOSPITAL_WIDE,
+                    rule.department,
+                )
 
-        if not candidates:
+        if not pending:
             decision = BanDecision(
                 sku_id=record.sku_id,
                 lot_no=record.lot_no,
@@ -236,28 +265,30 @@ class EtOSterileGuard:
                 lot_window=lot_window,
                 conflict_trace=None,
                 all_reason_codes=(ReasonCode.ELIGIBLE_ACTIVE.value,),
+                ban_bases=(),
             )
         else:
             # Order-independent deterministic resolution: (-priority, rule_id)
-            ordered = sorted(candidates, key=lambda item: (-item[0], item[1]))
-            win_prio, win_id, win_type, win_reason = ordered[0]
-            all_codes = tuple(dict.fromkeys(item[2] for item in ordered))
+            ordered = sorted(pending, key=lambda item: (-item[0], item[1].source_rule_id))
+            win_prio, win_basis = ordered[0]
+            all_codes = tuple(dict.fromkeys(basis.basis_code for _, basis in ordered))
             trace = RuleConflictTrace(
-                winning_rule_id=win_id,
-                winning_rule_type=win_type,
+                winning_rule_id=win_basis.source_rule_id,
+                winning_rule_type=win_basis.basis_code,
                 winning_priority=win_prio,
-                candidate_rule_ids=tuple(item[1] for item in ordered),
+                candidate_rule_ids=tuple(basis.source_rule_id for _, basis in ordered),
                 overlap_warnings=overlap_warnings,
             )
             decision = BanDecision(
                 sku_id=record.sku_id,
                 lot_no=record.lot_no,
                 is_banned=True,
-                primary_reason_code=win_type,
-                reason_detail=win_reason,
+                primary_reason_code=win_basis.basis_code,
+                reason_detail=win_basis.detail,
                 lot_window=lot_window,
                 conflict_trace=trace,
                 all_reason_codes=all_codes,
+                ban_bases=tuple(basis for _, basis in ordered),
             )
 
         self._decision_cache[cache_key] = decision

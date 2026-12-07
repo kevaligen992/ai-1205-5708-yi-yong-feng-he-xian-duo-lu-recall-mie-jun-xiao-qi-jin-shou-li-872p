@@ -32,6 +32,11 @@ class SutureAPIApp:
         {"method": "POST", "path": "/api/v1/suture/audit/evaluate", "module": "M7 suture_recall_audit", "desc": "Run safe NDCG/Recall@k benchmark"},
         {"method": "GET", "path": "/api/v1/suture/audit/ledger", "module": "M7 suture_recall_audit", "desc": "Query SQLite WAL audit ledger"},
         {"method": "POST", "path": "/api/v1/suture/recommend", "module": "pipeline", "desc": "End-to-end eligible & banned lists"},
+        {"method": "POST", "path": "/api/v1/suture/requisition/emergency", "module": "M8 emergency_exemption", "desc": "Emergency exemption requisition with per-lot receipt"},
+        {"method": "GET", "path": "/api/v1/suture/requisition/receipt", "module": "M8 emergency_exemption", "desc": "Fetch stored emergency receipt by requisition_id"},
+        {"method": "POST", "path": "/api/v1/suture/dept-grant/grant", "module": "M8 emergency_exemption", "desc": "Issue department catalog authorization"},
+        {"method": "POST", "path": "/api/v1/suture/dept-grant/revoke", "module": "M8 emergency_exemption", "desc": "Revoke department catalog authorization"},
+        {"method": "GET", "path": "/api/v1/suture/dept-grant", "module": "M8 emergency_exemption", "desc": "List department catalog grants"},
     )
 
     def __init__(self, pipeline: SutureProcurementPipeline | None = None) -> None:
@@ -148,6 +153,7 @@ class SutureAPIApp:
                     "invalidated_modules": pub.invalidated_modules,
                     "audit_entry_id": pub.audit_entry_id,
                     "snapshot_file": pub.snapshot_file,
+                    "cross_scope_overlaps": [asdict(o) for o in pub.snapshot.cross_scope_overlaps],
                 }
             if verb == "POST" and path == "/api/v1/suture/audit/evaluate":
                 raw_cases = body.get("cases")
@@ -176,6 +182,47 @@ class SutureAPIApp:
                     query_id=str(body.get("query_id", "API-REQ")),
                 )
                 return HTTPStatus.OK, res
+            if verb == "POST" and path == "/api/v1/suture/requisition/emergency":
+                res = self.pipeline.submit_emergency_requisition(
+                    requisition_id=str(body["requisition_id"]),
+                    department=str(body.get("department", "OPERATING_ROOM")),
+                    query_text=body.get("query"),
+                    sku_ids=body.get("sku_ids"),
+                    check_timestamp=body.get("check_timestamp"),
+                    emergency_reason=str(body.get("emergency_reason", "")),
+                    top_k=int(body.get("top_k", 5)),
+                )
+                return HTTPStatus.OK, res
+            if verb == "GET" and path == "/api/v1/suture/requisition/receipt":
+                requisition_id = qparams.get("requisition_id", [""])[0]
+                receipt = self.pipeline.exemption.get_receipt(requisition_id)
+                if receipt is None:
+                    return HTTPStatus.NOT_FOUND, {
+                        "error": "RECEIPT_NOT_FOUND",
+                        "message": f"No emergency receipt for requisition {requisition_id}",
+                    }
+                return HTTPStatus.OK, receipt.to_dict()
+            if verb == "POST" and path == "/api/v1/suture/dept-grant/grant":
+                grant = self.pipeline.exemption.grant_dept_catalog(
+                    str(body["department"]),
+                    str(body.get("material_family") or "*"),
+                )
+                return HTTPStatus.OK, {"grant": grant.to_dict()}
+            if verb == "POST" and path == "/api/v1/suture/dept-grant/revoke":
+                revoked = self.pipeline.exemption.revoke_dept_catalog(
+                    str(body["department"]),
+                    str(body.get("material_family") or "*"),
+                )
+                if revoked is None:
+                    return HTTPStatus.NOT_FOUND, {
+                        "error": "GRANT_NOT_FOUND",
+                        "message": "No catalog grant found for the given department/material_family.",
+                    }
+                return HTTPStatus.OK, {"grant": revoked.to_dict()}
+            if verb == "GET" and path == "/api/v1/suture/dept-grant":
+                dept_param = qparams.get("department", [None])[0]
+                grants = self.pipeline.exemption.list_dept_grants(dept_param)
+                return HTTPStatus.OK, {"grants": [g.to_dict() for g in grants]}
             return HTTPStatus.NOT_FOUND, {"error": "NOT_FOUND", "message": f"Unknown route {verb} {path}"}
         except StaleVersionError as exc:
             return HTTPStatus.CONFLICT, {"error": exc.code, "message": exc.message, "details": exc.details}

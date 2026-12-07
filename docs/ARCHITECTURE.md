@@ -15,6 +15,7 @@
 | `位置纠偏融合校准` | 执行 Z-Score+RRF 融合、IPS 位置纠偏、禁售剥离与稳定概率校准 | `src/surgical_suture_recall/suture_ips_calibrator/ips_fusion.py` `src/surgical_suture_recall/suture_ips_calibrator/contracts.py` `src/surgical_suture_recall/suture_ips_calibrator/service.py` | `tests/test_suture_ips_calibrator.py` |
 | `灭菌策略版本存储` | 乐观锁提交 EtO 策略新版本并向 M4/M5/M2 广播缓存失效 | `src/surgical_suture_recall/sterile_policy_store/sterile_wal.py` `src/surgical_suture_recall/sterile_policy_store/contracts.py` `src/surgical_suture_recall/sterile_policy_store/service.py` | `tests/test_sterile_policy_store.py` |
 | `召回评估与审计账本` | 安全计算 NDCG/Recall@k 并落盘可采单与禁售单审计台账 | `src/surgical_suture_recall/suture_recall_audit/recall_ledger.py` `src/surgical_suture_recall/suture_recall_audit/contracts.py` `src/surgical_suture_recall/suture_recall_audit/service.py` | `tests/test_suture_recall_audit.py` |
+| `急诊豁免请领裁定` | 裁定单科许可可豁免的请领先出单，签发幂等回执并治理科室目录授权 | `src/surgical_suture_recall/emergency_exemption/service.py` `src/surgical_suture_recall/emergency_exemption/exemption_store.py` `src/surgical_suture_recall/emergency_exemption/contracts.py` | `tests/test_emergency_exemption.py` |
 
 ## 关键工程约束与不变量
 
@@ -28,3 +29,7 @@
 | INV-06 | 全部匹配批次被禁售或无库存规格导致 `relevant_skus` 为空集：显式标注 `EMPTY_RELEVANT_SET` 并分别汇总有效查询与空集查询 | `src/surgical_suture_recall/suture_recall_audit/recall_ledger.py:27` | `tests/test_suture_recall_audit.py::TestSutureRecallAudit::test_empty_relevant_set_safe_ndcg_recall` |
 | INV-07 | BM25 与致密向量量纲悬殊且首屏高频批号垄断目录曝光：Welford Z-Score + RRF 尺度不变融合结合 IPS/SNIPS 曝光纠偏 | `src/surgical_suture_recall/suture_ips_calibrator/ips_fusion.py:112` | `tests/test_suture_ips_calibrator.py::TestSutureIPSCalibrator::test_scale_invariance_and_ips_tail_recall` |
 | INV-08 | 上游 EtO 召回策略发布新版本后下游仍复用旧缓存命中结果：以 `(policy_version, policy_hash)` 作缓存键并在发布时主动清空下游缓存 | `src/surgical_suture_recall/needle_bm25_recall/sparse_matcher.py:80` | `tests/test_needle_bm25_recall.py::TestNeedleBM25Recall::test_policy_hash_cache_invalidation` |
+| INV-09 | 急诊请领仅凭单科许可放行被多依据封控的批号：逐条依据裁定，仅 `DEPT_SCOPED + DEPT_ALLOCATION_BLOCK` 可豁免，灭菌禁售保持有效 | `src/surgical_suture_recall/emergency_exemption/service.py:50` | `tests/test_emergency_exemption.py::TestEmergencyExemption::test_intrinsic_and_hospital_wide_sterile_bans_not_waivable` |
+| INV-10 | 撤回科室目录授权后并发请领凭旧许可出单：授权读取与回执写入同一 `BEGIN IMMEDIATE` 事务，与撤回写事务序列化，`grant_epoch` 单调递增 | `src/surgical_suture_recall/emergency_exemption/exemption_store.py:159` | `tests/test_emergency_exemption.py::TestEmergencyExemption::test_concurrent_revoke_blocks_unreleased_requisitions` |
+| INV-11 | 同一请领重试生成多张回执：`requisition_id` 主键幂等，重试返回首张回执并标记 `idempotent_replay` | `src/surgical_suture_recall/emergency_exemption/exemption_store.py:159` | `tests/test_emergency_exemption.py::TestEmergencyExemption::test_retry_same_requisition_adds_no_new_receipt` |
+| INV-12 | 全院与单科规则在同一批号上的实际交叠不可见：发布时跨作用域兼容匹配 + 窗口相交检测，输出 `cross_scope_overlaps` | `src/surgical_suture_recall/sterile_policy_store/sterile_wal.py:65` | `tests/test_emergency_exemption.py::TestEmergencyExemption::test_publish_reports_hospital_dept_cross_scope_overlap` |

@@ -15,6 +15,7 @@ from surgical_suture_recall.core import (
     parse_utc_timestamp,
 )
 from surgical_suture_recall.sterile_policy_store.contracts import (
+    CrossScopeOverlap,
     EtORecallRule,
     PolicyPublishRequest,
     SterilePolicySnapshot,
@@ -61,6 +62,48 @@ def detect_rule_window_overlaps(rules: tuple[EtORecallRule, ...]) -> tuple[Windo
     return tuple(warnings)
 
 
+def detect_cross_scope_overlaps(rules: tuple[EtORecallRule, ...]) -> tuple[CrossScopeOverlap, ...]:
+    """Report actual overlapping ranges between hospital-wide and single-department rules.
+
+    A hospital-wide rule (``department is None``) and a dept-scoped rule overlap when
+    their lot/material scopes are compatible (equal or either side unrestricted) and
+    their half-open [effective_from, effective_to) windows intersect.
+    """
+    hospital_wide = [r for r in rules if r.department is None]
+    dept_scoped = [r for r in rules if r.department is not None]
+
+    findings: list[CrossScopeOverlap] = []
+    for h_rule in hospital_wide:
+        h_start = parse_utc_timestamp(h_rule.effective_from)
+        h_end = parse_utc_timestamp(h_rule.effective_to)
+        for d_rule in dept_scoped:
+            if h_rule.lot_no is not None and d_rule.lot_no is not None and h_rule.lot_no != d_rule.lot_no:
+                continue
+            if (
+                h_rule.material_family is not None
+                and d_rule.material_family is not None
+                and h_rule.material_family != d_rule.material_family
+            ):
+                continue
+            d_start = parse_utc_timestamp(d_rule.effective_from)
+            d_end = parse_utc_timestamp(d_rule.effective_to)
+            ov_start = max(h_start, d_start)
+            ov_end = min(h_end, d_end)
+            if ov_start < ov_end:
+                findings.append(
+                    CrossScopeOverlap(
+                        hospital_rule_id=h_rule.rule_id,
+                        dept_rule_id=d_rule.rule_id,
+                        department=d_rule.department or "",
+                        shared_lot_no=h_rule.lot_no or d_rule.lot_no,
+                        shared_material_family=h_rule.material_family or d_rule.material_family,
+                        overlap_start=ov_start.isoformat().replace("+00:00", "Z"),
+                        overlap_end=ov_end.isoformat().replace("+00:00", "Z"),
+                    )
+                )
+    return tuple(sorted(findings, key=lambda o: (o.hospital_rule_id, o.dept_rule_id, o.department)))
+
+
 def compute_policy_hash(request: PolicyPublishRequest) -> str:
     """Compute canonical SHA-256 digest over policy thresholds and sorted active rules."""
     sorted_rules = sorted((r.to_dict() for r in request.rules), key=lambda d: d["rule_id"])
@@ -83,6 +126,7 @@ class SterilePolicyWALRepository:
     def commit_policy(self, request: PolicyPublishRequest) -> tuple[SterilePolicySnapshot, str]:
         """Atomically verify expected_version and commit next policy version in SQLite WAL."""
         overlaps = detect_rule_window_overlaps(request.rules)
+        cross_scope_overlaps = detect_cross_scope_overlaps(request.rules)
         policy_hash = compute_policy_hash(request)
         now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -111,6 +155,7 @@ class SterilePolicyWALRepository:
                     default_shelf_life_days=request.default_shelf_life_days,
                     rules=tuple(sorted(request.rules, key=lambda r: (-r.priority, r.rule_id))),
                     overlaps=overlaps,
+                    cross_scope_overlaps=cross_scope_overlaps,
                     updated_at=now_iso,
                 )
                 snapshot_json = json.dumps(snapshot.to_dict(), ensure_ascii=False, sort_keys=True)
@@ -224,6 +269,18 @@ class SterilePolicyWALRepository:
             )
             for o in raw.get("overlaps", [])
         )
+        cross_scope_overlaps = tuple(
+            CrossScopeOverlap(
+                hospital_rule_id=o["hospital_rule_id"],
+                dept_rule_id=o["dept_rule_id"],
+                department=o["department"],
+                shared_lot_no=o.get("shared_lot_no"),
+                shared_material_family=o.get("shared_material_family"),
+                overlap_start=o["overlap_start"],
+                overlap_end=o["overlap_end"],
+            )
+            for o in raw.get("cross_scope_overlaps", [])
+        )
         return SterilePolicySnapshot(
             policy_id=raw["policy_id"],
             version=int(raw["version"]),
@@ -232,5 +289,6 @@ class SterilePolicyWALRepository:
             default_shelf_life_days=int(raw["default_shelf_life_days"]),
             rules=rules,
             overlaps=overlaps,
+            cross_scope_overlaps=cross_scope_overlaps,
             updated_at=raw.get("updated_at", ""),
         )

@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import os
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
 from surgical_suture_recall.core import (
     StaleVersionError,
     SterileSQLiteStore,
+    SutureRecallError,
     load_json_file,
     resolve_writable_dir,
+)
+from surgical_suture_recall.emergency_exemption import (
+    EmergencyExemptionService,
+    EmergencyRequisitionRequest,
 )
 from surgical_suture_recall.eto_sterile_ban_gate import EtOSterileBanService
 from surgical_suture_recall.needle_bm25_recall import BM25Config, NeedleBM25Service
@@ -100,6 +105,7 @@ class SutureProcurementPipeline:
         self.ips_calibrator = SutureIPSCalibratorService(config=ips_cfg)
         self.policy_store = SterilePolicyService(db_store=self._db_store, snapshot_dir=state_dir)
         self.audit = SutureRecallAuditService(db_store=self._db_store, receipt_dir=state_dir)
+        self.exemption = EmergencyExemptionService(db_store=self._db_store, gate=self.sterile_gate)
 
         # Wire cross-module propagation: policy publish invalidates M4/M5/M2 and logs to M7
         self.policy_store.register_cache_target("eto_sterile_ban_gate", self.sterile_gate)
@@ -257,6 +263,164 @@ class SutureProcurementPipeline:
         """Publish a new EtO policy version and propagate invalidation across modules."""
         req = PolicyPublishRequest.from_dict(payload)
         return self.policy_store.publish_policy(req)
+
+    def _recall_candidate_skus(
+        self,
+        query_text: str,
+        department: str,
+        check_timestamp: str,
+        top_k: int,
+        recall_depth: int,
+    ) -> tuple[SterilePolicySnapshot, list[str]]:
+        """Run the recommendation recall chain and collect candidate SKUs (eligible + banned)."""
+        policy = self.active_policy
+        parsed = self.lexer.parse_query(query_text)
+        q_fields = self.lexer.extract_query_fields(parsed)
+        bm25_res = self.bm25.recall(
+            parsed_query=parsed,
+            query_fields=q_fields,
+            top_k=recall_depth,
+            policy_version=policy.version,
+            policy_hash=policy.policy_hash,
+        )
+        dense_res = self.tissue_vec.recall(parsed_query=parsed, top_k=recall_depth)
+        gate_batch = self.sterile_gate.evaluate_candidates(
+            records=self._records,
+            policy=policy,
+            check_timestamp=check_timestamp,
+            department=department,
+        )
+        cal_res = self.ips_calibrator.calibrate_and_fuse(
+            query_signature=parsed.canonical_signature,
+            records_by_sku=self._records_by_sku,
+            bm25_hits=bm25_res.hits,
+            dense_hits=dense_res.hits,
+            ban_decisions=gate_batch.decisions,
+            policy_version=policy.version,
+            policy_hash=policy.policy_hash,
+            top_k=top_k,
+        )
+        sku_ids = [item.sku_id for item in cal_res.eligible_ranked]
+        sku_ids.extend(ex.sku_id for ex in cal_res.excluded_banned)
+        return policy, list(dict.fromkeys(sku_ids))
+
+    def submit_emergency_requisition(
+        self,
+        requisition_id: str,
+        department: str,
+        query_text: str | None = None,
+        sku_ids: list[str] | tuple[str, ...] | None = None,
+        check_timestamp: str | None = None,
+        emergency_reason: str = "",
+        top_k: int = 5,
+        recall_depth: int = 16,
+    ) -> dict[str, Any]:
+        """Submit an operating-room emergency exemption requisition and return its receipt.
+
+        Candidates come from the recommendation chain when ``query_text`` is given,
+        otherwise from the explicit ``sku_ids``. Retrying an existing
+        ``requisition_id`` replays the stored receipt without creating a new one.
+        """
+        existing = self.exemption.get_receipt(requisition_id)
+        if existing is not None:
+            out = replace(existing, idempotent_replay=True).to_dict()
+            out["audit_entry_id"] = None
+            return out
+
+        ts = check_timestamp or self._reference_ts
+        if sku_ids is None:
+            if not query_text:
+                raise SutureRecallError(
+                    "INVALID_REQUISITION",
+                    "Emergency requisition requires query_text or explicit sku_ids.",
+                    {"requisition_id": requisition_id},
+                )
+            policy, sku_ids = self._recall_candidate_skus(
+                query_text=query_text,
+                department=department,
+                check_timestamp=ts,
+                top_k=top_k,
+                recall_depth=recall_depth,
+            )
+        else:
+            policy = self.active_policy
+            sku_ids = list(dict.fromkeys(str(s) for s in sku_ids))
+
+        request = EmergencyRequisitionRequest(
+            requisition_id=requisition_id,
+            department=department.upper(),
+            sku_ids=tuple(sku_ids),
+            check_timestamp=ts,
+            emergency_reason=emergency_reason,
+        )
+        receipt = self.exemption.submit_requisition(
+            request,
+            policy=policy,
+            records_by_sku=self._records_by_sku,
+        )
+        audit_entry_id: str | None = None
+        if not receipt.idempotent_replay:
+            audit_entry_id = self.audit.record_emergency_receipt(
+                receipt.to_dict(),
+                policy_version=receipt.policy_version,
+                policy_hash=receipt.policy_hash,
+            )
+        out = receipt.to_dict()
+        out["audit_entry_id"] = audit_entry_id
+        return out
+
+    def run_emergency_demo(self) -> dict[str, Any]:
+        """Exercise emergency exemption: grant, release, idempotent retry, revoke, cross-scope report."""
+        published_v2: dict[str, Any] = {}
+        v2_payload = dict(self._policy_events.get("policy_update_v2", {}))
+        if v2_payload and self.active_policy.version < 2:
+            v2_payload["expected_version"] = self.active_policy.version
+            v2_res = self.publish_policy_payload(v2_payload)
+            published_v2 = {"version": v2_res.snapshot.version, "policy_hash": v2_res.snapshot.policy_hash}
+
+        grant = self.exemption.grant_dept_catalog("PLASTIC_SURGERY", "PGLA")
+        query = "4-0 PGLA 3/8弧 反角针 16mm 可吸收"
+        first = self.submit_emergency_requisition(
+            requisition_id="RQ-EMG-0001",
+            department="PLASTIC_SURGERY",
+            query_text=query,
+            emergency_reason="急诊开台手术，等不起全院重审，申请单科许可先出单",
+        )
+        retry = self.submit_emergency_requisition(
+            requisition_id="RQ-EMG-0001",
+            department="PLASTIC_SURGERY",
+            query_text=query,
+            emergency_reason="急诊开台手术，等不起全院重审，申请单科许可先出单",
+        )
+        revoked = self.exemption.revoke_dept_catalog("PLASTIC_SURGERY", "PGLA")
+        post_revoke = self.submit_emergency_requisition(
+            requisition_id="RQ-EMG-0002",
+            department="PLASTIC_SURGERY",
+            query_text=query,
+            emergency_reason="授权撤回后再次急诊请领同一规格",
+        )
+
+        cross_scope_report: dict[str, Any] = {"policy_version": None, "overlaps": []}
+        v3_payload = dict(self._policy_events.get("policy_update_v3_cross_scope", {}))
+        if v3_payload:
+            v3_payload["expected_version"] = self.active_policy.version
+            v3_res = self.publish_policy_payload(v3_payload)
+            cross_scope_report = {
+                "policy_version": v3_res.snapshot.version,
+                "overlaps": [asdict(o) for o in v3_res.snapshot.cross_scope_overlaps],
+            }
+
+        return {
+            "mode": "emergency",
+            "policy_v2": published_v2,
+            "grant": grant.to_dict(),
+            "emergency_receipt": first,
+            "retry_idempotent_replay": retry["idempotent_replay"],
+            "receipt_count": self.exemption.receipt_count(),
+            "revoked_grant": revoked.to_dict() if revoked else None,
+            "post_revoke_receipt": post_revoke,
+            "cross_scope_overlap_report": cross_scope_report,
+        }
 
     def evaluate_benchmark(self, top_k: int = 5) -> dict[str, Any]:
         """Run all clinical benchmark queries and return safe IR & ban leakage metrics."""

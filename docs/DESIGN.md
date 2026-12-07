@@ -21,6 +21,7 @@
 | 位置纠偏融合校准 | 执行 Z-Score+RRF 融合、IPS 位置纠偏、禁售剥离与稳定概率校准 | `POST /api/v1/suture/rank/calibrate` | `src/surgical_suture_recall/suture_ips_calibrator/ips_fusion.py` `src/surgical_suture_recall/suture_ips_calibrator/contracts.py` `src/surgical_suture_recall/suture_ips_calibrator/service.py` | `tests/test_suture_ips_calibrator.py` |
 | 灭菌策略版本存储 | 乐观锁提交 EtO 策略新版本并向 M4/M5/M2 广播缓存失效 | `POST /api/v1/suture/policy/publish` | `src/surgical_suture_recall/sterile_policy_store/sterile_wal.py` `src/surgical_suture_recall/sterile_policy_store/contracts.py` `src/surgical_suture_recall/sterile_policy_store/service.py` | `tests/test_sterile_policy_store.py` |
 | 召回评估与审计账本 | 安全计算 NDCG/Recall@k 并落盘可采单与禁售单审计台账 | `POST /api/v1/suture/audit/evaluate` | `src/surgical_suture_recall/suture_recall_audit/recall_ledger.py` `src/surgical_suture_recall/suture_recall_audit/contracts.py` `src/surgical_suture_recall/suture_recall_audit/service.py` | `tests/test_suture_recall_audit.py` |
+| 急诊豁免请领裁定 | 裁定单科许可可豁免的请领先出单，签发幂等回执并治理科室目录授权 | `POST /api/v1/suture/requisition/emergency` | `src/surgical_suture_recall/emergency_exemption/service.py` `src/surgical_suture_recall/emergency_exemption/exemption_store.py` `src/surgical_suture_recall/emergency_exemption/contracts.py` | `tests/test_emergency_exemption.py` |
 
 ## 3. 边界条件与可靠性设计
 
@@ -36,12 +37,17 @@
 | 空集与零正样本安全评测 (全部匹配批次被禁售或无库存规格导致 `relevant_skus` 为空集) | 计算 `NDCG/Recall` 时 `0/0` 除零崩溃或误报虚高指标 | 显式标注 `EMPTY_RELEVANT_SET` 并分别汇总有效查询与空集查询 | `src/surgical_suture_recall/suture_recall_audit/recall_ledger.py:27` | `tests/test_suture_recall_audit.py::TestSutureRecallAudit::test_empty_relevant_set_safe_ndcg_recall` |
 | 多路异构分数融合与位置纠偏 | BM25 与致密向量量纲悬殊且首屏高频批号垄断目录曝光；直觉处理易导致：原始分直接相加致某路失真，目录尾部高质缝线长期被埋没 | Welford Z-Score + RRF 尺度不变融合结合 IPS/SNIPS 曝光纠偏 | `src/surgical_suture_recall/suture_ips_calibrator/ips_fusion.py:112` | `tests/test_suture_ips_calibrator.py::TestSutureIPSCalibrator::test_scale_invariance_and_ips_tail_recall` |
 | 版本与参数变更缓存自动失效 | 上游 EtO 召回策略发布新版本后下游仍复用旧缓存命中结果；直觉处理易导致：静默返回旧版缓存中的已召回批号导致医疗安全隐患 | 以 `(policy_version, policy_hash)` 作缓存键并在发布时主动清空下游缓存 | `src/surgical_suture_recall/needle_bm25_recall/sparse_matcher.py:80` | `tests/test_needle_bm25_recall.py::TestNeedleBM25Recall::test_policy_hash_cache_invalidation` |
+| 急诊豁免越权放行 | 急诊等不起全院重审，但单科许可未必覆盖同批全部封控依据；直觉处理易导致：见到本科许可即放行，连带放过同批的 BI 召回/包装破损等灭菌禁售 | 逐条依据裁定：仅 `DEPT_SCOPED + DEPT_ALLOCATION_BLOCK` 可豁免，其余一律 `HELD`；回执写清每条依据的 `waivable` 与 `covered_by_grant` | `src/surgical_suture_recall/emergency_exemption/service.py:50` | `tests/test_emergency_exemption.py::TestEmergencyExemption::test_dept_permit_does_not_cover_all_containment_bases` |
+| 授权撤回与并发请领竞态 | 撤回科室目录授权后，已读取旧许可但尚未出单的并发请领仍凭旧许可放行 | 授权读取与回执写入共处一个 `BEGIN IMMEDIATE` 事务，撤回同为写事务被序列化；授权 `grant_epoch` 单调递增可供审计比对 | `src/surgical_suture_recall/emergency_exemption/exemption_store.py:159` | `tests/test_emergency_exemption.py::TestEmergencyExemption::test_concurrent_revoke_blocks_unreleased_requisitions` |
+| 请领重试重复出单 | 网络重试/重复提交同一 `requisition_id` 生成多张回执，台账与审计条目膨胀 | `emergency_receipts.requisition_id` 主键幂等：重试返回首张回执并标记 `idempotent_replay`，不新增回执与审计条目 | `src/surgical_suture_recall/emergency_exemption/exemption_store.py:159` | `tests/test_emergency_exemption.py::TestEmergencyExemption::test_retry_same_requisition_adds_no_new_receipt` |
+| 全院与单科规则交叠不可见 | 全院规则与单科规则分属不同作用域键，同域重叠检测无法发现二者在同一批号上的实际交叠 | 发布时做跨作用域兼容匹配（批号/材质相等或一侧通配）+ 窗口相交检测，输出 `cross_scope_overlaps` 实际交叠范围 | `src/surgical_suture_recall/sterile_policy_store/sterile_wal.py:65` | `tests/test_emergency_exemption.py::TestEmergencyExemption::test_publish_reports_hospital_dept_cross_scope_overlap` |
 
 ## 4. 核心不变式与一致性约束
 
 - 数值精度不变量：`LogSumExp` 与 Softmax 在 `±500` 极端输入下相对 80 位 `decimal.Decimal` 参考基线最大绝对误差 `< 1e-6`。
 - 尺度不变性与禁售零泄露不变量：任意正倍数缩放 BM25 原始分后最终融合排序完全一致；所有被 EtO 闸门判禁的 SKU 绝不进入 `eligible_procurement_list`（`max_ban_leakage_rate == 0.0`）。
 - 跨模块传播不变量：`sterile_policy_store` 发布新策略版本后，同步使 `eto_sterile_ban_gate`、`suture_ips_calibrator`、`needle_bm25_recall` 缓存失效并写入 `suture_recall_audit` 台账。
+- 急诊豁免不变量：被豁免放行的批号其全部封控依据必须均为本科 `DEPT_ALLOCATION_BLOCK` 且授权在出单事务提交时仍为 `ACTIVE`；同一 `requisition_id` 在全库有且仅有一张回执。
 
 ## 5. 运行边界与非目标范围
 

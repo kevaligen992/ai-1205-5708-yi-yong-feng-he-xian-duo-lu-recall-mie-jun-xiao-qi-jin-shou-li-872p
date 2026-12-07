@@ -6,15 +6,16 @@
 
 ## 核心架构
 
-7 个物理隔离的功能子包（严格有向无环依赖，经 `contracts.py` 与 `service.py` 衔接）：
+8 个物理隔离的功能子包（严格有向无环依赖，经 `contracts.py` 与 `service.py` 衔接）：
 
 1. `suture_spec_lexer`：USP 线径（`4-0`..`1`）与 EP 公制换算、中英文缝线材质别名归一（PGLA/Vicryl、PGA、PDS、Monocryl、Nylon、Polypropylene、Silk）、针弧/针尖/针长解析及可吸收意图冲突检测。
 2. `needle_bm25_recall`：分字段加权 BM25+ 倒排检索与策略哈希绑定 LRU 缓存。
 3. `tissue_vector_recall`：12 维组织相容性生物力学向量与一阶指数张力半衰期衰减曲线匹配，配合数值稳定 `LogSumExp` 温度缩放。
-4. `eto_sterile_ban_gate`：EtO 灭菌效期半开区间 `[sterile_at, expires_at)` 校验、生物指示剂（BI）阳性召回、EtO 残留超限拦截与多规则优先级裁决。
+4. `eto_sterile_ban_gate`：EtO 灭菌效期半开区间 `[sterile_at, expires_at)` 校验、生物指示剂（BI）阳性召回、EtO 残留超限拦截与多规则优先级裁决，逐条输出结构化封控依据（`ban_bases`）。
 5. `suture_ips_calibrator`：Welford Z-Score 标准化 + RRF 秩融合 + 逆倾向加权（IPS/SNIPS）曝光位置纠偏与禁售批次隔离。
-6. `sterile_policy_store`：SQLite WAL 事务版本表、`expected_version` 乐观锁更新、生效窗口重叠检测与跨模块缓存失效广播。
+6. `sterile_policy_store`：SQLite WAL 事务版本表、`expected_version` 乐观锁更新、生效窗口重叠检测、全院×单科规则跨作用域交叠报告与跨模块缓存失效广播。
 7. `suture_recall_audit`：空正样本安全 `NDCG@k` / `Recall@k` / `BanLeakageRate` 评测、双清单生成及 SQLite 审计台账落盘。
+8. `emergency_exemption`：手术室急诊豁免请领裁定——单科目录授权（epoch 版本化）仅可豁免本科 `DEPT_ALLOCATION_BLOCK`，灭菌禁售（BI/残留/效期/包装及全院规则）不可豁免；回执按批号写清准入结果与全部封控依据，同一请领幂等不重开出单。
 
 ## 快速运行
 
@@ -27,6 +28,9 @@ PYTHONPATH=src python3 -m surgical_suture_recall.cli demo
 
 # 运行边界/重叠/陈旧版本/空正样本/极端 Logits 退化验证
 PYTHONPATH=src python3 -m surgical_suture_recall.cli degraded
+
+# 运行急诊豁免请领演示：授权→先出单→幂等重试→撤回→交叠报告
+PYTHONPATH=src python3 -m surgical_suture_recall.cli emergency
 
 # 启动标准库 HTTP API 服务（宿主机端口 18608 -> 容器 8000）
 docker compose up --build
@@ -44,3 +48,5 @@ docker compose up --build
 - `GET /api/v1/suture/policy` & `POST /api/v1/suture/policy/publish`：策略读取与乐观锁发布
 - `POST /api/v1/suture/audit/evaluate` & `GET /api/v1/suture/audit/ledger`：离线评测与审计台账
 - `POST /api/v1/suture/recommend`：端到端生成可采缝线单与召回禁售单
+- `POST /api/v1/suture/requisition/emergency` & `GET /api/v1/suture/requisition/receipt`：急诊豁免请领与回执查询
+- `POST /api/v1/suture/dept-grant/grant` & `POST /api/v1/suture/dept-grant/revoke` & `GET /api/v1/suture/dept-grant`：科室目录授权签发、撤回与查询

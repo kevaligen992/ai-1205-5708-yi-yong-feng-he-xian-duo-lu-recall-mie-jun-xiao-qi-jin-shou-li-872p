@@ -65,6 +65,31 @@ class WindowOverlapWarning:
 
 
 @dataclass(frozen=True)
+class CrossScopeOverlap:
+    """Recorded when a hospital-wide rule and a dept-scoped rule overlap on a shared lot/material."""
+
+    hospital_rule_id: str
+    dept_rule_id: str
+    department: str
+    shared_lot_no: str | None
+    shared_material_family: str | None
+    overlap_start: str
+    overlap_end: str
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize cross-scope overlap into a JSON-compatible dict."""
+        return {
+            "hospital_rule_id": self.hospital_rule_id,
+            "dept_rule_id": self.dept_rule_id,
+            "department": self.department,
+            "shared_lot_no": self.shared_lot_no,
+            "shared_material_family": self.shared_material_family,
+            "overlap_start": self.overlap_start,
+            "overlap_end": self.overlap_end,
+        }
+
+
+@dataclass(frozen=True)
 class SterilePolicySnapshot:
     """Immutable published policy state shared with gate, recall, calibrator, and audit."""
 
@@ -75,6 +100,7 @@ class SterilePolicySnapshot:
     default_shelf_life_days: int
     rules: tuple[EtORecallRule, ...]
     overlaps: tuple[WindowOverlapWarning, ...] = ()
+    cross_scope_overlaps: tuple[CrossScopeOverlap, ...] = ()
     updated_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -96,6 +122,7 @@ class SterilePolicySnapshot:
                 }
                 for o in self.overlaps
             ],
+            "cross_scope_overlaps": [o.to_dict() for o in self.cross_scope_overlaps],
             "updated_at": self.updated_at,
         }
 

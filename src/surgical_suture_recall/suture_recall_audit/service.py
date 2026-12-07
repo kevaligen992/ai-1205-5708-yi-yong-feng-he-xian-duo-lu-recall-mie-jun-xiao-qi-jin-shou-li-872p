@@ -117,6 +117,20 @@ class SutureRecallAuditService:
             payload=payload,
         )
 
+    def record_emergency_receipt(
+        self,
+        receipt_payload: dict[str, Any],
+        policy_version: int,
+        policy_hash: str,
+    ) -> str:
+        """Log a newly created emergency exemption receipt into the audit ledger."""
+        return self._ledger.append_ledger_entry(
+            event_kind="EMERGENCY_REQUISITION_RECEIPT",
+            policy_version=policy_version,
+            policy_hash=policy_hash,
+            payload=receipt_payload,
+        )
+
     def export_receipt(self, filename: str, payload: dict[str, Any]) -> str:
         """Atomically export a JSON audit receipt to writable state directory."""
         return self._ledger.export_run_receipt(filename, payload)

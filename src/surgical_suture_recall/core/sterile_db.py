@@ -32,6 +32,9 @@ class ReasonCode(StrEnum):
     CACHE_HIT = "CACHE_HIT"
     CACHE_INVALIDATED_POLICY_CHANGE = "CACHE_INVALIDATED_POLICY_CHANGE"
     CACHE_MISS = "CACHE_MISS"
+    EMERGENCY_EXEMPTED_RELEASE = "EMERGENCY_EXEMPTED_RELEASE"
+    DEPT_GRANT_MISSING = "DEPT_GRANT_MISSING"
+    DEPT_GRANT_REVOKED = "DEPT_GRANT_REVOKED"
 
 
 class SutureRecallError(Exception):
@@ -221,6 +224,25 @@ class SterileSQLiteStore:
                     policy_version INTEGER NOT NULL,
                     policy_hash TEXT NOT NULL,
                     payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS dept_catalog_grants (
+                    department TEXT NOT NULL,
+                    material_family TEXT NOT NULL DEFAULT '*',
+                    status TEXT NOT NULL,
+                    grant_epoch INTEGER NOT NULL,
+                    granted_at TEXT NOT NULL,
+                    revoked_at TEXT,
+                    PRIMARY KEY (department, material_family)
+                );
+
+                CREATE TABLE IF NOT EXISTS emergency_receipts (
+                    requisition_id TEXT PRIMARY KEY,
+                    department TEXT NOT NULL,
+                    policy_version INTEGER NOT NULL,
+                    policy_hash TEXT NOT NULL,
+                    receipt_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
                 """

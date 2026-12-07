@@ -99,6 +99,74 @@
       }
     ]
   },
+  "policy_update_v3_cross_scope": {
+    "policy_id": "CSSD-ETO-POLICY-2026",
+    "expected_version": 2,
+    "max_eto_residual_ppm": 5.0,
+    "default_shelf_life_days": 730,
+    "rules": [
+      {
+        "rule_id": "RULE-BI-202609-B14",
+        "rule_type": "BI_FAILURE_RECALL",
+        "priority": 100,
+        "lot_no": "ETO-202609-B14",
+        "material_family": null,
+        "department": null,
+        "effective_from": "2026-09-11T00:00:00Z",
+        "effective_to": "2029-01-01T00:00:00Z",
+        "action": "BAN",
+        "reason": "生物指示剂培养阳性，全批环氧乙烷灭菌失效召回"
+      },
+      {
+        "rule_id": "RULE-RES-202610-R02",
+        "rule_type": "ETO_RESIDUAL_OVERLIMIT",
+        "priority": 90,
+        "lot_no": "ETO-202610-R02",
+        "material_family": null,
+        "department": null,
+        "effective_from": "2026-10-03T00:00:00Z",
+        "effective_to": "2029-01-01T00:00:00Z",
+        "action": "BAN",
+        "reason": "环氧乙烷解析残留 18.6ppm 超标"
+      },
+      {
+        "rule_id": "RULE-SEAL-202609-H09",
+        "rule_type": "PACKAGING_BREACH_HOLD",
+        "priority": 70,
+        "lot_no": "ETO-202609-H09",
+        "material_family": null,
+        "department": null,
+        "effective_from": "2026-09-15T00:00:00Z",
+        "effective_to": "2027-03-01T00:00:00Z",
+        "action": "BAN",
+        "reason": "铝箔透析包装热封边缘微渗漏冻结"
+      },
+      {
+        "rule_id": "RULE-DEPT-PLASTIC-202608",
+        "rule_type": "DEPT_ALLOCATION_BLOCK",
+        "priority": 50,
+        "lot_no": "ETO-202608-V19",
+        "material_family": "PGLA",
+        "department": "PLASTIC_SURGERY",
+        "effective_from": "2026-10-01T00:00:00Z",
+        "effective_to": "2027-01-01T00:00:00Z",
+        "action": "BAN",
+        "reason": "整形外科停用快吸收编织线，改配单丝 Monocryl"
+      },
+      {
+        "rule_id": "RULE-DEPT-ORTHO-H09",
+        "rule_type": "DEPT_ALLOCATION_BLOCK",
+        "priority": 50,
+        "lot_no": "ETO-202609-H09",
+        "material_family": "PGLA",
+        "department": "ORTHOPEDICS",
+        "effective_from": "2026-10-01T00:00:00Z",
+        "effective_to": "2026-12-01T00:00:00Z",
+        "action": "BAN",
+        "reason": "骨科急诊备货结构调仓，暂停该批 0 号编织线常规请领"
+      }
+    ]
+  },
   "degraded_overlap_rules": [
     {
       "rule_id": "RULE-OVL-01",

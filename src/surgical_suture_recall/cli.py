@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import asdict
 from typing import Sequence
 
 from surgical_suture_recall.core import SutureRecallError
@@ -24,6 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("demo", help="Run full sample catalog demo, policy v2 propagation, and eval.")
     sub.add_parser("degraded", help="Run boundary, overlap, stale lock, empty-set, and extreme-logit checks.")
+    sub.add_parser("emergency", help="Run emergency exemption requisition demo with idempotent receipts.")
 
     search_p = sub.add_parser("search", help="Run clinical suture query and return eligible & banned lists.")
     search_p.add_argument("--query", required=True, help="Clinical suture specification query string.")
@@ -56,6 +58,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             out = pipeline.run_demo()
         elif args.command == "degraded":
             out = pipeline.run_degraded()
+        elif args.command == "emergency":
+            out = pipeline.run_emergency_demo()
         elif args.command == "search":
             out = pipeline.recommend(
                 query_text=args.query,
@@ -76,6 +80,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "invalidated_modules": res.invalidated_modules,
                 "audit_entry_id": res.audit_entry_id,
                 "snapshot_file": res.snapshot_file,
+                "cross_scope_overlaps": [asdict(o) for o in res.snapshot.cross_scope_overlaps],
             }
         elif args.command == "audit-log":
             out = {"entries": pipeline.audit.list_audit_entries(limit=args.limit)}

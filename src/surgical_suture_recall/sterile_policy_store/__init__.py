@@ -3,6 +3,7 @@
 from surgical_suture_recall.sterile_policy_store.contracts import (
     AuditSinkProtocol,
     CacheInvalidatable,
+    CrossScopeOverlap,
     EtORecallRule,
     PolicyPublishRequest,
     PolicyPublishResult,
@@ -14,6 +15,7 @@ from surgical_suture_recall.sterile_policy_store.service import SterilePolicySer
 __all__ = [
     "AuditSinkProtocol",
     "CacheInvalidatable",
+    "CrossScopeOverlap",
     "EtORecallRule",
     "PolicyPublishRequest",
     "PolicyPublishResult",

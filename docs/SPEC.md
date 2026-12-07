@@ -8,6 +8,9 @@ suture_spec_lexer ──▶ needle_bm25_recall ──┐
         └──────────▶ tissue_vector_recall ─┤                                      ▲
                                            │                                      │
 sterile_policy_store ──▶ eto_sterile_ban_gate ────────────────────────────────────┘
+                               ▲
+                               │
+                    emergency_exemption（依赖 gate 契约与 policy 快照，不回被依赖）
 ```
 
 - 兄弟子包之间仅通过 `__init__.py`、`contracts.py`、`service.py` 交互。
@@ -63,3 +66,12 @@ $$
 - **窗口重叠检测**：相同 `(lot_no, material_family, department)` 作用域内若存在 $\max(s_1, s_2) < \min(e_1, e_2)$，发出 `WindowOverlapWarning`。
 - **SQLite WAL 乐观锁**：`policy_versions` 更新校验 `expected_version == actual_version`，陈旧版本拒绝写入并抛出 `STALE_POLICY_VERSION`（HTTP 409）。
 - **空正样本评测安全语义**：`relevant_skus` 为空时直接返回 `status_code = EMPTY_RELEVANT_SET`、`ndcg_at_k = 0.0`、`recall_at_k = 0.0`，并在批次汇总中独立统计 `valid_query_count` 与 `empty_relevant_count`。
+
+## 5. 急诊豁免请领裁定与幂等回执
+
+- **封控依据结构化**：闸门对每条命中依据输出 `(basis_code, source_rule_id, scope, detail)`，`scope ∈ {INTRINSIC, HOSPITAL_WIDE, DEPT_SCOPED}`；同一批号可挂多条依据。
+- **可豁免范围**：仅 `scope = DEPT_SCOPED` 且 `basis_code = DEPT_ALLOCATION_BLOCK` 的依据可由本科目录授权豁免； intrinsic 灭菌危害（BI 阳性、EtO 残留、效期界外、包装破损）与全院规则一律不可豁免，已有的灭菌禁售保持有效。
+- **先出单裁定**：某批号全部封控依据均可豁免且本科授权 `ACTIVE` 时判 `EXEMPTED_RELEASE`；任一依据不可豁免判 `HELD` 并取优先级最高的不可豁免依据为 `primary_code`；依据全可豁免但授权缺失/已撤回时判 `HELD`，`primary_code ∈ {DEPT_GRANT_MISSING, DEPT_GRANT_REVOKED}`。
+- **授权治理**：科室目录授权按 `(department, material_family)` 版本化（`grant_epoch` 单调递增），具体材质授权优先于 `*` 通配授权；授权状态读取与回执写入在同一 `BEGIN IMMEDIATE` 事务内完成，撤回与并发请领序列化——尚未出单的请领只能看到撤回后的状态，不得凭旧许可放行。
+- **幂等回执**：`emergency_receipts.requisition_id` 为主键，同一请领重试直接返回首张回执并标记 `idempotent_replay = true`，不新增回执行、不新增审计台账条目。
+- **跨作用域交叠报告**：发布策略时对全院规则（`department = None`）与单科规则做批号/材质兼容且窗口相交检测，输出 `cross_scope_overlaps`（双方规则号、科室、共享批号/材质、交叠区间 `[overlap_start, overlap_end)`），随发布结果与策略快照一并报出。

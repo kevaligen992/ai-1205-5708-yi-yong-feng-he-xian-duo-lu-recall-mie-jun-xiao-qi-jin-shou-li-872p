@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,32 @@ class RuleConflictTrace:
     overlap_warnings: tuple[str, ...] = ()
 
 
+BASIS_SCOPE_INTRINSIC = "INTRINSIC"
+BASIS_SCOPE_HOSPITAL_WIDE = "HOSPITAL_WIDE"
+BASIS_SCOPE_DEPT_SCOPED = "DEPT_SCOPED"
+
+
+@dataclass(frozen=True)
+class BanBasisDetail:
+    """Single containment basis contributing to a lot ban, with its scope of authority."""
+
+    basis_code: str
+    source_rule_id: str
+    scope: str
+    detail: str
+    department: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize basis detail into a JSON-compatible dict."""
+        return {
+            "basis_code": self.basis_code,
+            "source_rule_id": self.source_rule_id,
+            "scope": self.scope,
+            "detail": self.detail,
+            "department": self.department,
+        }
+
+
 @dataclass(frozen=True)
 class BanDecision:
     """Per-SKU eligibility or ban verdict produced by the EtO sterile gate."""
@@ -40,6 +67,7 @@ class BanDecision:
     lot_window: SterileLotWindow
     conflict_trace: RuleConflictTrace | None = None
     all_reason_codes: tuple[str, ...] = ()
+    ban_bases: tuple[BanBasisDetail, ...] = ()
 
 
 @dataclass(frozen=True)
